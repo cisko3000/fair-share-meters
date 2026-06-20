@@ -3,40 +3,42 @@ import random
 import os
 import sys
 import time
-import typing
+from collections.abc import Generator
 from datetime import datetime, timedelta
-from typing import Iterable, List, Tuple, Any
+from typing import Any, Optional
 
-
-def generate_next_point(meter: 'ClientMeter'):
-    t = meter.history[-1][0] if meter.history else datetime.now()
-    next_day = t + timedelta(days=1)
-    if random.randint(0, 20) == 4:
-        return next_day, random.randint(10, 20)
-    if not meter.history:
-        return next_day, random.randint(2, 3)
-
-    current_value = meter.history[-1][1]
-    if current_value == 9:
-        return next_day, current_value - random.randint(0, 1)
-    elif current_value == 0:
-        return next_day, current_value + random.randint(0, 1)
-    elif current_value < 10:
-        return next_day, current_value + random.randint(-1, 1)
-    else:
-        return next_day, random.randint(2, 8)
+def get_point_generator() -> Generator[int]:
+    """
+    Get a point generator.
+    """
+    current_value = None
+    def f():
+        nonlocal current_value
+        while True:
+            if current_value is None:
+                current_value = random.randint(2, 8)
+            elif current_value == 9:
+                current_value = current_value - random.randint(0, 1)
+            elif current_value == 0:
+                current_value = current_value + random.randint(0, 1)
+            elif current_value < 10:
+                current_value = current_value + random.randint(-1, 1)
+            else:
+                current_value = random.randint(2, 8)
+            yield current_value
+    return f()
 
 
 class BaseMeter:
     """A simple meter."""
-    history: List[Tuple[Any, int]] = []
+    history: list[tuple[Any, int]] = []
     KW_RATE = 0.8
     KW_RATE_R = 1.2
 
     def __init__(self, name, slaves=None):
         """Initialize."""
         self.name = name
-        self.history = []
+        self.history: list[tuple[datetime, int]] = []
 
     def add_point(self, t: datetime, v: int):
         self.history.append((t, v))
@@ -49,10 +51,10 @@ class ClientMeter(BaseMeter):
         """Initialize."""
         super().__init__(name)
         self.window_total = 0
-        self.expenses: typing.List[float] = [0]
-        self.expenses_c1: typing.List[float] = [0]
-        self.expenses_c2: typing.List[float] = [0]
-        self.ratchet_val: typing.Optional[typing.Tuple[datetime, float]] = None
+        self.expenses: list[float] = [0]
+        self.expenses_c1: list[float] = [0]
+        self.expenses_c2: list[float] = [0]
+        self.ratchet_val: Optional[tuple[datetime, float]] = None
         self.old_ratchet = None
 
     def update_totals(self, window):
@@ -67,9 +69,9 @@ class ClientMeter(BaseMeter):
         self.expenses_c2.append(cost2)
         self.expenses.append(cost1 + cost2)
 
-    def draw(self, window):
-        history_length = len(self.history)
-        lanes = [{k: ' ' for k in range(0, 20)} for _ in range(0, history_length)]
+    def draw(self, window: int):
+        history_length: int = len(self.history)
+        lanes = [{k: ' ' for k in range(20)} for _ in range(history_length)]
         for idx, history_point in enumerate(self.history):
             day_value = history_point[1]
             height = int(day_value / 3)
@@ -80,8 +82,8 @@ class ClientMeter(BaseMeter):
             elif day_value % 3 == 2:
                 lanes[idx][height] = '^'
         strings = []
-        for k in range(0, 8):
-            strings.append(''.join([lanes[l_idx][k] for l_idx in range(history_length-window, history_length)]))
+        for k in range(8):
+            strings.append(''.join([lanes[l_idx][k] for l_idx in range(history_length - window, history_length)]))
         cost1 = self.window_total*self.KW_RATE
         cost2 = self.ratchet_val[1]*self.KW_RATE_R if self.ratchet_val else 0
         return ('\n'.join(reversed(strings)) + '\n' 
@@ -134,7 +136,7 @@ class AccountManager:
     """
     company_balance: float
     master: MasterMeter
-    meters: typing.List[ClientMeter]
+    meters: list[ClientMeter]
     bill_expenses_1 = 0
     bill_expenses_2 = 0
 
@@ -162,13 +164,17 @@ if __name__ == '__main__':
     
     Initializes a master_meter which is a sum aggregation of all other meters..
     """
-    meters = [ClientMeter(f'meter{x}') for x in range(0, 3)]
+    meters = [ClientMeter(f'meter{x}') for x in range(3)]
     master_meter = MasterMeter(f'masterMeter', clients=meters)
+    generators = []
     for i, m in enumerate(meters):
-        for _ in range(0, 30):
-            m.add_point(*generate_next_point(m))
+        generators.append(get_point_generator())
+        t = m.history[-1][0] if m.history else datetime.now()
+        for _ in range(30):
+            next_day = t + timedelta(days=_ + 1)
+            m.add_point(next_day, next(generators[i]))
     
-    for i in range(0, len(meters[0].history)):
+    for i in range(len(meters[0].history)):
         the_date = meters[0].history[i][0]
         the_sum = sum([the_meter.history[i][1] for the_meter in meters])
         master_meter.add_point(the_date, the_sum)
@@ -178,19 +184,18 @@ if __name__ == '__main__':
 
     account_manager = AccountManager(100, master_meter, meters)
     
-    for y in range(0, DAYS):
+    for y in range(DAYS):
         
         sums1 = 0
+        new_day = meters[0].history[-1][0] + timedelta(days=1)
         for i, m in enumerate(meters):
-            m.add_point(*generate_next_point(m))
+            m.add_point(new_day, next(generators[i]))
             m.update_totals(window)
         current_date = meters[0].history[-1][0]
         current_total_kw = sum([the_meter.history[-1][1] for the_meter in meters])
         master_meter.add_point(current_date, current_total_kw)
         master_meter.update_totals(window)
 
-        
-        
         # If 2nd of month, assume electricity was paid and clients paid bills
         if master_meter.history[-1][0].day == 2:
             account_manager.charge_accounts()
@@ -218,5 +223,3 @@ if __name__ == '__main__':
             sys.stdout.flush()            
         
         time.sleep(0.04)
-
-
