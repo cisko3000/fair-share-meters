@@ -1,11 +1,13 @@
 import dataclasses
 import random
-import os
-import sys
 import time
+from blessed import Terminal
 from collections.abc import Generator
 from datetime import datetime, timedelta
 from typing import Any, Optional
+
+from simulation import Simulation
+
 
 def get_point_generator() -> Generator[int]:
     """
@@ -42,6 +44,8 @@ class BaseMeter:
 
     def add_point(self, t: datetime, v: int):
         self.history.append((t, v))
+        if len(self.history) > 400:
+            del self.history[:30]
 
 
 class ClientMeter(BaseMeter):
@@ -78,9 +82,9 @@ class ClientMeter(BaseMeter):
             if day_value % 3 == 0:
                 lanes[idx][height] = '_'
             elif day_value % 3 == 1:
-                lanes[idx][height] = '-'
+                lanes[idx][height] = '─'
             elif day_value % 3 == 2:
-                lanes[idx][height] = '^'
+                lanes[idx][height] = '‾'
         strings = []
         for k in range(8):
             strings.append(''.join([lanes[l_idx][k] for l_idx in range(history_length - window, history_length)]))
@@ -157,69 +161,33 @@ class AccountManager:
 
 
 if __name__ == '__main__':
-    """
-    Run program.
-    
-    Initializes meters and gives each 30 days of data.
-    
-    Initializes a master_meter which is a sum aggregation of all other meters..
-    """
     meters = [ClientMeter(f'meter{x}') for x in range(3)]
-    master_meter = MasterMeter(f'masterMeter', clients=meters)
-    generators = []
+    master_meter = MasterMeter('masterMeter', clients=meters)
+    generators = [get_point_generator() for _ in meters]
+
+    t = datetime.now()
     for i, m in enumerate(meters):
-        generators.append(get_point_generator())
-        t = m.history[-1][0] if m.history else datetime.now()
-        for _ in range(30):
-            next_day = t + timedelta(days=_ + 1)
-            m.add_point(next_day, next(generators[i]))
-    
+        for day in range(30):
+            m.add_point(t + timedelta(days=day + 1), next(generators[i]))
+
     for i in range(len(meters[0].history)):
-        the_date = meters[0].history[i][0]
-        the_sum = sum([the_meter.history[i][1] for the_meter in meters])
-        master_meter.add_point(the_date, the_sum)
+        master_meter.add_point(
+            meters[0].history[i][0],
+            sum(m.history[i][1] for m in meters),
+        )
 
     window = 20
-    DAYS = 365*20
-
     account_manager = AccountManager(100, master_meter, meters)
-    
-    for y in range(DAYS):
-        
-        sums1 = 0
-        new_day = meters[0].history[-1][0] + timedelta(days=1)
-        for i, m in enumerate(meters):
-            m.add_point(new_day, next(generators[i]))
-            m.update_totals(window)
-        current_date = meters[0].history[-1][0]
-        current_total_kw = sum([the_meter.history[-1][1] for the_meter in meters])
-        master_meter.add_point(current_date, current_total_kw)
-        master_meter.update_totals(window)
+    term = Terminal()
+    sim = Simulation(account_manager, generators, window)
 
-        # If 2nd of month, assume electricity was paid and clients paid bills
-        if master_meter.history[-1][0].day == 2:
-            account_manager.charge_accounts()
+    FRAME_TIME = 1 / 30
 
-        # Draw everything every 3 days.
-        if y % 3 == 1:
-        # if True:
-            os.system('clear')
-            # print meters
-            for i, m in enumerate(meters):
-                sys.stdout.write(m.draw(window))
-            sys.stdout.write(master_meter.draw(window))
-
-            # print total
-            aggregate = sum([m.expenses[-1] for m in meters])
-            sys.stdout.write((''.join(['\t']*(7))+'   '
-            + f'[Total]: {aggregate:.1f} (agg cost to tenants)' + '\n'))
-
-            # print weighted aggregate total
-            sys.stdout.write((''.join(['\t']*(7))+'   '
-            + f'[Total]: {(account_manager.bill_expenses_1 + account_manager.bill_expenses_2):.1f} (new cost to tenants)' + '\n'))
-            current_date = master_meter.history[-1][0].strftime('%Y/%m/%d')
-            sys.stdout.write(f'\n\t\t\t\t\t[Balance ({current_date})]:{account_manager.company_balance:.1f}')
-            
-            sys.stdout.flush()            
-        
-        time.sleep(0.04)
+    with term.fullscreen(), term.hidden_cursor():
+        last_time = time.monotonic()
+        while True:
+            now = time.monotonic()
+            sim.update(now - last_time)
+            last_time = now
+            sim.draw(term)
+            time.sleep(max(0, FRAME_TIME - (time.monotonic() - now)))
